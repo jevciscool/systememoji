@@ -1,0 +1,14 @@
+{
+  "name": "iOS Look",
+  "description": "Makes Discord look and tap like the iPhone app, and cuts the heavy visuals that slow it down.",
+  "authors": [
+    {
+      "name": "jevciscool"
+    }
+  ],
+  "main": "index.js",
+  "vendetta": {
+    "icon": "MobilePhoneIcon"
+  },
+  "hash": "6f2263c5f7434ad2848cc4c30140e885ba938da777cdbf99a175f65c4c105d35"
+}
