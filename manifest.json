@@ -1,7 +1,14 @@
 {
   "name": "System Emoji",
-  "description": "Replaces Discord's Twemoji images with your phone's system emoji.",
-  "authors": [{ "name": "jevciscool" }],
+  "description": "Uses your phone's own emoji instead of Discord's Twemoji, in messages, reactions, the emoji picker and every menu.",
+  "authors": [
+    {
+      "name": "jevciscool"
+    }
+  ],
   "main": "index.js",
-  "hash": "v10"
+  "vendetta": {
+    "icon": "ReactionIcon"
+  },
+  "hash": "eb51631a0fdefc081c4ea91d23a520e5d5307e4aa253d74fbabc67829d8170f7"
 }
