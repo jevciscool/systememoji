@@ -21,6 +21,7 @@ Restart Discord afterwards. The first start takes longer while Revenge finds the
 | Blur | Off | Blurs behind bars and sheets. Can lag on older phones |
 | Keyboard fix | On | The header and message box stay in place while you type in full screen mode |
 | Home bar | On | The iPhone's bar at the bottom, while the phone's own is hidden |
+| Hide the bar, keep the space | Off | Hides the home bar but keeps the empty space under it. Shows up while Home bar is on |
 | Still pictures | On | Avatars, server icons, emoji and stickers don't move |
 | Paused GIFs | On | GIFs in chat don't play by themselves |
 | Hide extras | On | Hides nameplates, profile effects, name effects, the quest bar and Super Reaction animations |

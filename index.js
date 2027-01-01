@@ -391,7 +391,8 @@ function isDark() {
 function send(off) {
     return call("ioslook.set", [
         !off && isOn(part("keyboard")), !off && isOn(part("bar")),
-        amount("space"), amount("position"), amount("gap"), isDark()
+        /* Hidden means parked below the screen's edge. The space is reserved either way. */
+        amount("space"), isOn(part("barHidden")) ? -100 : amount("position"), amount("gap"), isDark()
     ]);
 }
 
@@ -435,6 +436,7 @@ var PARTS = [
     { group: "iPhone look", key: "blur", on: false, title: "Blur", sub: "Blurs behind bars and sheets. Can lag on older phones" },
     { group: "Full screen mode", key: "keyboard", on: true, title: "Keyboard fix", sub: "The header and message box stay in place while you type" },
     { group: "Full screen mode", key: "bar", on: true, title: "Home bar", sub: "Shows while your phone's own bar is hidden" },
+    { group: "Full screen mode", key: "barHidden", of: "bar", on: false, title: "Hide the bar, keep the space", sub: "Only the empty space at the bottom stays" },
     { group: "Speed", key: "still", on: true, title: "Still pictures", sub: "Avatars, server icons, emoji and stickers don't move", run: still },
     { group: "Speed", key: "gifs", on: true, title: "Paused GIFs", sub: "GIFs in chat don't play by themselves", run: gifs },
     { group: "Speed", key: "extras", on: true, title: "Hide extras", sub: "Nameplates, profile effects, name effects, the quest bar and Super Reaction animations", run: extras }
@@ -457,7 +459,7 @@ function amount(key) {
 }
 
 function isNative(part) {
-    return part.key === "keyboard" || part.key === "bar";
+    return part.key === "keyboard" || part.key === "bar" || part.key === "barHidden";
 }
 
 function isOn(part) {
@@ -560,7 +562,9 @@ function FullScreenExtras(props) {
             }, h(RN.Text, { style: { color: "#ffffff", fontSize: 16, fontWeight: "600" } }, "Restart Discord")) : null
         );
     }
-    var shown = AMOUNTS.filter(function (a) { return isOn(part(a.of)); });
+    var shown = AMOUNTS.filter(function (a) {
+        return isOn(part(a.of)) && !(a.key === "position" && isOn(part("barHidden")));
+    });
     if (!shown.length) return null;
     return h(RN.View, { style: { borderRadius: 16, backgroundColor: "#80809024", paddingVertical: 6 } },
         shown.map(function (a) { return h(Slider, { key: a.key + props.round, amount: a, color: color }); }),
@@ -589,6 +593,7 @@ function Settings() {
     var groups = [];
     PARTS.forEach(function (part) {
         if (isNative(part) && !FULL_SCREEN) return;
+        if (part.of && !isOn(PARTS.filter(function (p) { return p.key === part.of; })[0])) return;
         var last = groups[groups.length - 1];
         if (!last || last.title !== part.group) groups.push(last = { title: part.group, rows: [], native: isNative(part) });
         var missing = active[part.key] && !found[part.key];
