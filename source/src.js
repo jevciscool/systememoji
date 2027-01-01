@@ -172,6 +172,63 @@ function headers(key) {
     waitFor(key, bunny.metro.findByPropsLazy("useHeaderConfigProps"), function (mod) { changeProps(key, mod, "useHeaderConfigProps", centered); });
 }
 
+/* On iPhone a new screen pushes the old one aside. Android's slide covers it while it stands still. */
+var PUSHES = { "default": 1, slide_from_right: 1, simple_push: 1 };
+
+function slide(key) {
+    /* Screens drawn by Android. An animation name the library doesn't know would crash Discord, and every version that
+       runs on React Native 0.78 or newer knows this one. */
+    var version = (RN.Platform.constants || {}).reactNativeVersion || {};
+    if (version.major > 0 || version.minor >= 78) waitFor(key, bunny.metro.findByPropsLazy("InnerScreen", "ScreenContext"), function (screens) {
+        changeProps(key, screens, "InnerScreen", function (props) {
+            var push = props.stackPresentation == null || props.stackPresentation === "push";
+            var animation = props.stackAnimation == null && props.isNativeStack ? "default" : props.stackAnimation;
+            return push && PUSHES[animation] ? { stackAnimation: "ios_from_right" } : null;
+        });
+    });
+    /* Screens drawn by React. They all read one shared preset, so it takes the iPhone's values for a while. */
+    waitFor(key, bunny.metro.findByPropsLazy("SlideFromRightIOS", "DefaultTransition"), function (presets) {
+        var shared = presets.DefaultTransition;
+        if (!shared || !presets.SlideFromRightIOS || shared === presets.SlideFromRightIOS) return;
+        var own = Object.assign({}, shared);
+        Object.assign(shared, presets.SlideFromRightIOS);
+        active[key].push(function () { Object.assign(shared, own); });
+        found[key] = (found[key] || 0) + 1;
+    });
+}
+
+/* A short fade where messages meet the header. This one is not from Discord's iPhone app. */
+var FADE_STEPS = 16;
+
+function chatColor() {
+    try {
+        var tokens = V.metro.findByProps("unsafe_rawColors", "colors");
+        var theme = V.metro.findByStoreName("ThemeStore").theme;
+        var color = tokens.colors.CHANNEL_BACKGROUND_DEFAULT || tokens.colors.BACKGROUND_PRIMARY;
+        return tokens.internal.resolveSemanticColor(theme, color) || null;
+    } catch (e) { return null; }
+}
+
+function Fade() {
+    var color = chatColor();
+    if (!color) return null;
+    var steps = [];
+    for (var i = 0; i < FADE_STEPS; i++) {
+        var left = 1 - (i + 0.5) / FADE_STEPS;
+        steps.push(h(RN.View, { key: i, style: { height: 2, backgroundColor: color, opacity: left * left * (3 - 2 * left) } }));
+    }
+    return h(RN.View, { pointerEvents: "none", style: { position: "absolute", top: 0, left: 0, right: 0 } }, steps);
+}
+
+function fade(key) {
+    atPath(key, "modules/chat/native/ChatView.tsx", function (mod) {
+        var d = drawer(mod, "default");
+        if (d) hook(key, "after", d[0], d[1], function (_, chat) {
+            if (chat) return h(RN.View, { style: { flex: 1 } }, chat, h(Fade));
+        });
+    });
+}
+
 /* ---------- blur ---------- */
 
 function blurTo(key, off) {
@@ -248,7 +305,7 @@ function extras(key) {
 
 /* Android 10 lays fullscreen windows out as if there were no keyboard, and React can't change that, so this part
    runs on Android's side through Revenge's loader. It was written for Android 10, the last version with this setting. */
-var NATIVE_VERSION = "1.1.0";
+var NATIVE_VERSION = "1.2.0";
 var NATIVE_ID = "ios-look.native";
 var NATIVE_JAR = "__NATIVE_JAR__";
 var NATIVE_DIR = "revenge/plugins/dist/" + NATIVE_ID;
@@ -347,7 +404,7 @@ function installNative() {
         format: 1,
         id: NATIVE_ID,
         name: "iOS Look",
-        description: "Keyboard fix and home bar for full screen mode.",
+        description: "Bouncy scrolling, and the keyboard fix and home bar for full screen mode.",
         author: "jevciscool",
         version: NATIVE_VERSION,
         dependencies: { "revenge.api": {}, "discord": {} },
@@ -370,7 +427,7 @@ function askRestart() {
     try {
         V.ui.alerts.showConfirmationAlert({
             title: "iOS Look is almost ready",
-            content: "Restart Discord once to turn on the keyboard fix and the home bar.",
+            content: "Restart Discord once to turn on bouncy scrolling, the keyboard fix and the home bar.",
             confirmText: "Restart now",
             cancelText: "Later",
             onConfirm: restart
@@ -392,7 +449,7 @@ function send(off) {
     return call("ioslook.set", [
         !off && isOn(part("keyboard")), !off && isOn(part("bar")),
         /* Hidden means parked below the screen's edge. The space is reserved either way. */
-        amount("space"), isOn(part("barHidden")) ? -100 : amount("position"), amount("gap"), isDark()
+        amount("space"), isOn(part("barHidden")) ? -100 : amount("position"), amount("gap"), isDark(), !off && isOn(part("bounce"))
     ]);
 }
 
@@ -433,10 +490,13 @@ function startNative() {
 var PARTS = [
     { group: "iPhone look", key: "taps", on: true, title: "iPhone taps", sub: "Rows turn gray and buttons spring back, with no ripple", run: taps },
     { group: "iPhone look", key: "headers", on: true, title: "iPhone headers", sub: "Centered titles and Discord's own back arrow", run: headers },
+    { group: "iPhone look", key: "slide", on: true, title: "iPhone screen slide", sub: "A new screen pushes the old one aside", run: slide },
+    { group: "iPhone look", key: "bounce", android: true, on: true, title: "Bouncy scrolling", sub: "Lists stretch and spring back at the end, with no glow" },
+    { group: "iPhone look", key: "fade", on: false, title: "Top fade", sub: "Messages fade out under the header. Not from Discord's iPhone app", run: fade },
     { group: "iPhone look", key: "blur", on: false, title: "Blur", sub: "Blurs behind bars and sheets. Can lag on older phones" },
-    { group: "Full screen mode", key: "keyboard", on: true, title: "Keyboard fix", sub: "The header and message box stay in place while you type" },
-    { group: "Full screen mode", key: "bar", on: true, title: "Home bar", sub: "Shows while your phone's own bar is hidden" },
-    { group: "Full screen mode", key: "barHidden", of: "bar", on: false, title: "Hide the bar, keep the space", sub: "Only the empty space at the bottom stays" },
+    { group: "Full screen mode", key: "keyboard", android: true, on: true, title: "Keyboard fix", sub: "The header and message box stay in place while you type" },
+    { group: "Full screen mode", key: "bar", android: true, on: true, title: "Home bar", sub: "Shows while your phone's own bar is hidden" },
+    { group: "Full screen mode", key: "barHidden", android: true, of: "bar", on: false, title: "Hide the bar, keep the space", sub: "Only the empty space at the bottom stays" },
     { group: "Speed", key: "still", on: true, title: "Still pictures", sub: "Avatars, server icons, emoji and stickers don't move", run: still },
     { group: "Speed", key: "gifs", on: true, title: "Paused GIFs", sub: "GIFs in chat don't play by themselves", run: gifs },
     { group: "Speed", key: "extras", on: true, title: "Hide extras", sub: "Nameplates, profile effects, name effects, the quest bar and Super Reaction animations", run: extras }
@@ -459,7 +519,7 @@ function amount(key) {
 }
 
 function isNative(part) {
-    return part.key === "keyboard" || part.key === "bar" || part.key === "barHidden";
+    return !!part.android;
 }
 
 function isOn(part) {
@@ -595,12 +655,13 @@ function Settings() {
         if (isNative(part) && !FULL_SCREEN) return;
         if (part.of && !isOn(PARTS.filter(function (p) { return p.key === part.of; })[0])) return;
         var last = groups[groups.length - 1];
-        if (!last || last.title !== part.group) groups.push(last = { title: part.group, rows: [], native: isNative(part) });
+        if (!last || last.title !== part.group) groups.push(last = { title: part.group, rows: [], extras: part.group === "Full screen mode" });
         var missing = active[part.key] && !found[part.key];
         last.rows.push(h(ui.Row, {
             key: part.key,
             label: part.title,
-            subLabel: missing ? "Not used yet, or this Discord version doesn't have it" : part.sub,
+            subLabel: part.key === "bounce" && android.state !== "on" ? "Needs the restart or update described under Full screen mode"
+                : missing ? "Not used yet, or this Discord version doesn't have it" : part.sub,
             value: isOn(part),
             onValueChange: function (value) {
                 storage[part.key] = value;
@@ -614,7 +675,7 @@ function Settings() {
         groups.map(function (g) {
             return h(RN.View, { key: g.title, style: { gap: 12 } },
                 h(ui.Group, { title: g.title }, g.rows),
-                g.native ? h(FullScreenExtras, { round: round[0], reset: round[1] }) : null
+                g.extras ? h(FullScreenExtras, { round: round[0], reset: round[1] }) : null
             );
         }),
         h(RN.Text, { style: { color: "#8e8e93", fontSize: 13, lineHeight: 18, paddingHorizontal: 4 } },

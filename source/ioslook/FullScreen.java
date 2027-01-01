@@ -3,9 +3,11 @@ package ioslook;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.widget.EdgeEffect;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -26,7 +28,7 @@ import kotlin.jvm.functions.Function1;
  * box. This reports the keyboard, and the home bar's space, the way an ordinary phone reports them.
  */
 public final class FullScreen {
-    static final String VERSION = "1.1.0";
+    static final String VERSION = "1.2.0";
 
     static volatile boolean fix;
     static volatile boolean bar;
@@ -63,6 +65,12 @@ public final class FullScreen {
                         View.class.getDeclaredMethod("getRootWindowInsets"), new RootInsets()));
                 HOOKS.add(XposedBridge.hookMethod(
                         ViewGroup.class.getDeclaredMethod("dispatchApplyWindowInsets", WindowInsets.class), new Dispatch()));
+                HOOKS.add(XposedBridge.hookMethod(
+                        View.class.getDeclaredMethod("dispatchTouchEvent", MotionEvent.class), new Touch()));
+                HOOKS.add(XposedBridge.hookMethod(
+                        EdgeEffect.class.getDeclaredMethod("onPull", float.class, float.class), new Edge(true)));
+                HOOKS.add(XposedBridge.hookMethod(
+                        EdgeEffect.class.getDeclaredMethod("onAbsorb", int.class), new Edge(false)));
             }
         } catch (Throwable t) {
             problem = String.valueOf(t);
@@ -77,6 +85,7 @@ public final class FullScreen {
     static synchronized void stop() {
         for (XC_MethodHook.Unhook hook : HOOKS) hook.unhook();
         HOOKS.clear();
+        Bounce.on = false;
         onMain(new Each(true));
     }
 
@@ -169,6 +178,55 @@ public final class FullScreen {
         }
     }
 
+    private static boolean bouncing() {
+        return Bounce.on && Looper.myLooper() == Looper.getMainLooper();
+    }
+
+    /** Around every view that handles a touch itself. */
+    private static final class Touch extends XC_MethodHook {
+        Touch() {}
+
+        @Override
+        protected void beforeHookedMethod(MethodHookParam param) {
+            if (!bouncing()) return;
+            try {
+                Bounce.before((View) param.thisObject, (MotionEvent) param.args[0]);
+            } catch (Throwable t) {
+                problem = String.valueOf(t);
+            }
+        }
+
+        @Override
+        protected void afterHookedMethod(MethodHookParam param) {
+            if (!bouncing()) return;
+            try {
+                Bounce.after((View) param.thisObject, (MotionEvent) param.args[0]);
+            } catch (Throwable t) {
+                problem = String.valueOf(t);
+            }
+        }
+    }
+
+    /** A list pulled past its edge, or one that flew into it. */
+    private static final class Edge extends XC_MethodHook {
+        private final boolean pull;
+
+        Edge(boolean pull) {
+            this.pull = pull;
+        }
+
+        @Override
+        protected void beforeHookedMethod(MethodHookParam param) {
+            if (!bouncing()) return;
+            try {
+                boolean done = pull ? Bounce.pulled((Float) param.args[0]) : Bounce.absorbed((Integer) param.args[0]);
+                if (done) param.setResult(null);
+            } catch (Throwable t) {
+                problem = String.valueOf(t);
+            }
+        }
+    }
+
     private static final class Each implements Runnable {
         private final boolean leaving;
 
@@ -183,22 +241,24 @@ public final class FullScreen {
                 else screen.update();
             }
             if (leaving) synchronized (SCREENS) { SCREENS.clear(); }
+            if (!Bounce.on) Bounce.clear();
         }
     }
 
-    /** ioslook.set(fix, bar, space, position, gap, dark): applies the settings and reports how it is going. */
+    /** ioslook.set(fix, bar, space, position, gap, dark, bounce): applies the settings and reports how it is going. */
     private static final class Set implements Function1<List<?>, Object> {
         Set() {}
 
         @Override
         public Object invoke(List<?> args) {
-            if (args != null && args.size() >= 6) {
+            if (args != null && args.size() >= 7) {
                 fix = Boolean.TRUE.equals(args.get(0));
                 bar = Boolean.TRUE.equals(args.get(1));
                 space = ((Number) args.get(2)).floatValue();
                 position = ((Number) args.get(3)).floatValue();
                 gap = ((Number) args.get(4)).floatValue();
                 dark = Boolean.TRUE.equals(args.get(5));
+                Bounce.on = Boolean.TRUE.equals(args.get(6));
                 onMain(new Each(false));
             }
             boolean hidden = false;
