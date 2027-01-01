@@ -1,0 +1,645 @@
+(function () {
+"use strict";
+
+var V = vendetta;
+var React = V.metro.common.React;
+var RN = V.metro.common.ReactNative;
+var storage = V.plugin.storage;
+var h = function () { return React.createElement.apply(React, arguments); };
+var LAZY = Symbol.for("bunny.metro.lazyContext");
+
+var running = false;
+var active = {};   /* feature key -> functions that undo it */
+var found = {};    /* feature key -> how many of its hooks landed */
+
+/* ---------- helpers ---------- */
+
+/* Runs cb once Discord loads the module. Revenge remembers where modules are, so nothing is loaded early after the first run. */
+function waitFor(key, lazy, cb) {
+    try {
+        var stop = lazy[LAZY].getExports(function (mod) {
+            try {
+                if (!active[key] || !mod) return;
+                cb(mod);
+            } catch (e) { V.logger.error("iOS Look: " + key, e); }
+        });
+        if (typeof stop === "function") active[key].push(stop);
+    } catch (e) { /* This Discord version does not have it. */ }
+}
+
+function atPath(key, path, cb) {
+    waitFor(key, bunny.metro.findByFilePathLazy(path), cb);
+}
+
+/* A property that is only a getter passes on another module's export, and can't be patched. */
+function owns(mod, name) {
+    var d = mod && Object.getOwnPropertyDescriptor(mod, name);
+    return !!d && !d.get;
+}
+
+/* Finds the module that really defines what `index[name]` passes on. */
+function behind(key, index, name, cb) {
+    var wanted = index[name];
+    if (!wanted) return;
+    if (owns(index, name)) return cb(index);
+    waitFor(key, bunny.metro.lazy.createLazyModule(bunny.metro.factories.createSimpleFilter(function (mod) {
+        try { return owns(mod, name) && mod[name] === wanted; } catch (e) { return false; }
+    }, "ios-look:" + name)), cb);
+}
+
+function hook(key, kind, holder, name, cb) {
+    if (!holder || typeof holder[name] !== "function") return;
+    var d = Object.getOwnPropertyDescriptor(holder, name);
+    if (d && d.get) return;
+    active[key].push(V.patcher[kind](name, holder, cb));
+    found[key] = (found[key] || 0) + 1;
+}
+
+/* Finds the function React calls to draw a component, through memo and forwardRef. */
+function drawer(holder, name) {
+    var c = holder && holder[name];
+    if (!c) return null;
+    if (typeof c === "function") return [holder, name];
+    if (typeof c.type === "function") return [c, "type"];
+    if (c.type && typeof c.type.render === "function") return [c.type, "render"];
+    if (typeof c.render === "function") return [c, "render"];
+    return null;
+}
+
+function changeProps(key, holder, name, change) {
+    var d = drawer(holder, name);
+    if (d) hook(key, "before", d[0], d[1], function (args) {
+        var next = args[0] && change(args[0]);
+        if (!next) return;
+        var out = Array.prototype.slice.call(args);
+        out[0] = Object.assign({}, args[0], next);
+        return out;
+    });
+}
+
+/* The original still runs, so React's hook order never changes, but its answer is replaced.
+   This can't be an "after" patch, because those treat null as "leave it alone". */
+function answer(key, holder, name, value) {
+    hook(key, "instead", holder, name, function (args, original) {
+        original.apply(this, args);
+        return value;
+    });
+}
+
+function drawNothing(key, holder, name) {
+    var d = drawer(holder, name);
+    if (d) answer(key, d[0], d[1], null);
+}
+
+/* ---------- iPhone look ---------- */
+
+function pressedColor() {
+    try {
+        var tokens = V.metro.findByProps("unsafe_rawColors", "colors");
+        var theme = V.metro.findByStoreName("ThemeStore").theme;
+        return tokens.internal.resolveSemanticColor(theme, tokens.colors.BG_MOD_STRONG) || "#8080902e";
+    } catch (e) { return "#8080902e"; }
+}
+
+function taps(key) {
+    /* Rows and buttons: a gray highlight while held, in place of Android's ripple. */
+    changeProps(key, RN, "Pressable", function (props) {
+        var ripple = props.android_ripple;
+        if (!ripple) return null;
+        var own = props.style;
+        var held = ripple.borderless ? { opacity: 0.5 } : ripple.foreground ? { opacity: 0.7 } : null;
+        return {
+            android_ripple: null,
+            style: function (state) {
+                var base = typeof own === "function" ? own(state) : own;
+                if (!state.pressed) return base;
+                if (held) return [base, held];
+                var flat = RN.StyleSheet.flatten(base) || {};
+                var round = flat.borderRadius == null && typeof ripple.cornerRadius === "number";
+                return [base, round ? { backgroundColor: pressedColor(), borderRadius: ripple.cornerRadius }
+                                    : { backgroundColor: pressedColor() }];
+            }
+        };
+    });
+
+    /* Discord's own shrink-and-spring effect. Its press handlers ask "is this an iPhone?" and stop if not,
+       so the answer is yes, but only for the moment they run. Everything else in Discord still sees Android. */
+    var platforms = [];
+    var wrapped = new WeakMap();
+    function yes() { return true; }
+    function asPhone(fn) {
+        if (typeof fn !== "function") return fn;
+        if (!wrapped.has(fn)) wrapped.set(fn, function () {
+            var real = platforms.map(function (p) { return p.isIOS; });
+            platforms.forEach(function (p) { p.isIOS = yes; });
+            try { return fn.apply(this, arguments); }
+            finally { platforms.forEach(function (p, i) { p.isIOS = real[i]; }); }
+        });
+        return wrapped.get(fn);
+    }
+    atPath(key, "modules/main_tabs_v2/native/shared_components/util/useIOSPressEffects.tsx", function (effects) {
+        ["utils", "lib"].forEach(function (folder) {
+            atPath(key, "../discord_common/js/shared/" + folder + "/PlatformUtils.tsx", function (platform) {
+                if (owns(platform, "isIOS")) platforms.push(platform);
+            });
+        });
+        hook(key, "after", effects, "useIOSPressEffects", function (_, result) {
+            if (result && result.onPressIn) return Object.assign({}, result, {
+                onPressIn: asPhone(result.onPressIn), onPressOut: asPhone(result.onPressOut)
+            });
+        });
+    });
+}
+
+function headers(key) {
+    var centered = function (props) { return props.headerTitleAlign == null ? { headerTitleAlign: "center" } : null; };
+
+    /* React Navigation centers titles on iPhone and puts them on the left on Android, unless a screen says otherwise. */
+    waitFor(key, bunny.metro.findByPropsLazy("Header", "HeaderBackButton", "HeaderTitle"), function (elements) {
+        behind(key, elements, "Header", function (mod) { changeProps(key, mod, "Header", centered); });
+
+        atPath(key, "design/components/Navigator/native/NavigatorHeader.native.tsx", function (design) {
+            if (!design.HeaderBackImage) return;
+            behind(key, elements, "HeaderBackButton", function (mod) {
+                changeProps(key, mod, "HeaderBackButton", function (props) {
+                    return props.backImage ? null : { backImage: function () { return h(design.HeaderBackImage, {}); } };
+                });
+            });
+        });
+    });
+    /* The same choice for screens that use the phone's own header bar. */
+    waitFor(key, bunny.metro.findByNameLazy("HeaderConfig", false), function (mod) { changeProps(key, mod, "default", centered); });
+    waitFor(key, bunny.metro.findByPropsLazy("useHeaderConfigProps"), function (mod) { changeProps(key, mod, "useHeaderConfigProps", centered); });
+}
+
+/* ---------- blur ---------- */
+
+function blurTo(key, off) {
+    atPath(key, "modules/visual_effect_view/native/VisualEffectView.tsx", function (mod) {
+        var change = function () { return { android_softwareBlurDisabled: off }; };
+        changeProps(key, mod, "default", change);
+        if (mod.isBlurDisabled) changeProps(key, mod, "isBlurDisabled", change);
+    });
+}
+
+/* ---------- speed ---------- */
+
+var STILL = [
+    ["getUserAvatarURL", 1], ["getUserAvatarSource", 1], ["getGuildMemberAvatarURL", 1],
+    ["getAnimatableSourceWithFallback", 0], ["getGuildBannerURL", 1], ["getGuildBannerSource", 1],
+    ["getGuildMemberAvatarURLSimple", 0, "canAnimate"], ["getUserBannerURL", 0, "canAnimate"],
+    ["getGuildMemberBannerURL", 0, "canAnimate"], ["getAvatarDecorationURL", 0, "canAnimate"],
+    ["getGuildIconURL", 0, "canAnimate"], ["getGuildIconSource", 0, "canAnimate"]
+];
+
+function holdersOf(mod) {
+    return mod.default && typeof mod.default === "object" && mod.default !== mod ? [mod, mod.default] : [mod];
+}
+
+/* Reads as this value on this phone only. Discord's synced account settings stay as they are. */
+function setting(key, mod, name, value) {
+    if (!mod[name]) return;
+    answer(key, mod[name], "getSetting", value);
+    answer(key, mod[name], "useSetting", value);
+}
+
+var USER_SETTINGS = "modules/user_settings/UserSettings.tsx";
+
+function still(key) {
+    atPath(key, "utils/AvatarUtils.tsx", function (mod) {
+        holdersOf(mod).forEach(function (holder) {
+            STILL.forEach(function (rule) {
+                hook(key, "before", holder, rule[0], function (args) {
+                    var out = Array.prototype.slice.call(args);
+                    if (!rule[2]) { while (out.length <= rule[1]) out.push(undefined); out[rule[1]] = false; }
+                    else if (out[0] && typeof out[0] === "object" && out[0][rule[2]]) {
+                        out[0] = Object.assign(Object.create(Object.getPrototypeOf(out[0])), out[0], { canAnimate: false });
+                    }
+                    return out;
+                });
+            });
+        });
+    });
+    atPath(key, USER_SETTINGS, function (mod) {
+        setting(key, mod, "AnimateEmoji", false);
+        setting(key, mod, "AnimateStickers", 1); /* 1 = only when tapped */
+    });
+}
+
+function gifs(key) {
+    atPath(key, USER_SETTINGS, function (mod) { setting(key, mod, "GifAutoPlay", false); });
+}
+
+function extras(key) {
+    ["modules/collectibles/nameplates/native/Nameplate.tsx",
+     "modules/collectibles/profile_effects/native/ProfileEffect.tsx",
+     "modules/quests/native/QuestDock/QuestDock.tsx"].forEach(function (path) {
+        atPath(key, path, function (mod) { drawNothing(key, mod, "default"); });
+    });
+    waitFor(key, bunny.metro.findByNameLazy("useDisplayNameStyles", false), function (mod) { answer(key, mod, "default", null); });
+    var stop = bunny.api.flux.intercept(function (action) {
+        if (action.type === "BURST_REACTION_EFFECT_PLAY") return false;
+    });
+    active[key].push(stop);
+    found[key] = (found[key] || 0) + 1;
+}
+
+/* ---------- full screen mode ---------- */
+
+/* Android 10 lays fullscreen windows out as if there were no keyboard, and React can't change that, so this part
+   runs on Android's side through Revenge's loader. It was written for Android 10, the last version with this setting. */
+var NATIVE_VERSION = "1.1.0";
+var NATIVE_ID = "ios-look.native";
+var NATIVE_JAR = "__NATIVE_JAR__";
+var NATIVE_DIR = "revenge/plugins/dist/" + NATIVE_ID;
+var FULL_SCREEN = RN.Platform.OS === "android" && Number(RN.Platform.Version) === 29;
+
+/* off, starting, on, restart, old (loader) or failed */
+var android = { state: "off", why: null };
+var watchers = [];
+
+function settle(state, why) {
+    android = { state: state, why: why || null };
+    watchers.slice().forEach(function (w) { w(); });
+}
+
+function nativeModule() {
+    var g = globalThis;
+    for (var i = 0; i < arguments.length; i++) {
+        var name = arguments[i];
+        try {
+            var turbo = g.__turboModuleProxy && g.__turboModuleProxy(name);
+            if (turbo) return turbo;
+        } catch (e) {}
+        try {
+            var mod = (g.nativeModuleProxy && g.nativeModuleProxy[name]) || RN.NativeModules[name];
+            if (mod) return mod;
+        } catch (e) {}
+    }
+    return null;
+}
+
+/* Loaders before 1.7.0 have no native plugins, and calling the bridge there could crash Discord. */
+function loaderSupported() {
+    var loader = globalThis.__PYON_LOADER__;
+    if (!loader || loader.loaderName !== "RevengeXposed") return false;
+    var v = String(loader.loaderVersion).split(".").map(Number);
+    return v[0] > 1 || (v[0] === 1 && v[1] >= 7);
+}
+
+function unwrap(reply) {
+    if (!reply || typeof reply !== "object") throw new Error("The Revenge loader did not answer");
+    if (reply.error) {
+        var e = reply.error;
+        throw new Error(typeof e === "string" ? e.split("\n")[0] : e.message || "Unknown loader error");
+    }
+    return reply.result;
+}
+
+function call(method, args) {
+    var answer = Promise.resolve().then(function () {
+        var reader = nativeModule("FileReaderModule");
+        if (!reader) throw new Error("No bridge to the Revenge loader");
+        return reader.readAsDataURL({ revenge: { method: method, args: args || [] }, blobId: "", offset: 0, size: 0 });
+    }).then(unwrap);
+    var tooLong = new Promise(function (_, reject) {
+        setTimeout(function () { reject(new Error("The Revenge loader did not answer")); }, 8000);
+    });
+    return Promise.race([answer, tooLong]);
+}
+
+/* Plugin system methods wrap their answer a second time. */
+function callSystem(method, args) {
+    return call("revenge.plugins." + method, args).then(unwrap);
+}
+
+/* System Emoji waits in the same line, so the two never change the loader's plugin list at the same moment. */
+function queue(job) {
+    var next = (globalThis.__systemEmojiQueue || Promise.resolve()).then(job);
+    globalThis.__systemEmojiQueue = next.catch(function () {});
+    return next;
+}
+
+function nativeError() {
+    return callSystem("list").then(function (list) {
+        var own = list.filter(function (p) { return p.manifest && p.manifest.id === NATIVE_ID; })[0];
+        var error = own && own.errors && own.errors[0];
+        return error ? error.message : null;
+    }).catch(function () { return null; });
+}
+
+function nativeInstalled() {
+    return call("revenge.fs.getConstants").then(function (dirs) {
+        return call("revenge.fs.exists", [dirs.files + "/" + NATIVE_DIR + "/manifest.json"]);
+    });
+}
+
+function removeNative() {
+    return call("revenge.fs.getConstants").then(function (dirs) {
+        return call("revenge.fs.delete", [dirs.files + "/" + NATIVE_DIR]);
+    });
+}
+
+function installNative() {
+    var files = nativeModule("NativeFileModule", "RTNFileManager", "DCDFileManager");
+    var jar = "ios-look-" + NATIVE_VERSION + ".jar";
+    var manifest = {
+        format: 1,
+        id: NATIVE_ID,
+        name: "iOS Look",
+        description: "Keyboard fix and home bar for full screen mode.",
+        author: "jevciscool",
+        version: NATIVE_VERSION,
+        dependencies: { "revenge.api": {}, "discord": {} },
+        dist: { android: { path: jar, "class": "ioslook.FullScreen" } }
+    };
+    return removeNative()
+        .then(function () { return files.writeFile("documents", NATIVE_DIR + "/" + jar, NATIVE_JAR, "base64"); })
+        .then(function () { return files.writeFile("documents", NATIVE_DIR + "/manifest.json", JSON.stringify(manifest), "utf8"); })
+        .then(function () { return callSystem("states.getSlots"); })
+        .then(function (slots) {
+            return callSystem("states.update", [slots.active, NATIVE_ID, { enabled: true, requiredByUser: true }]);
+        });
+}
+
+function restart() {
+    call("revenge.app.reload").catch(function () { V.ui.toasts.showToast("Close Discord from recents and open it again"); });
+}
+
+function askRestart() {
+    try {
+        V.ui.alerts.showConfirmationAlert({
+            title: "iOS Look is almost ready",
+            content: "Restart Discord once to turn on the keyboard fix and the home bar.",
+            confirmText: "Restart now",
+            cancelText: "Later",
+            onConfirm: restart
+        });
+    } catch (e) { V.ui.toasts.showToast("iOS Look: restart Discord once."); }
+}
+
+function themeStore() {
+    try { return V.metro.findByStoreName("ThemeStore"); } catch (e) { return null; }
+}
+
+function isDark() {
+    var store = themeStore();
+    return !store || store.theme !== "light";
+}
+
+/* Tells the Android side what the switches and sliders say. */
+function send(off) {
+    return call("ioslook.set", [
+        !off && isOn(part("keyboard")), !off && isOn(part("bar")),
+        amount("space"), amount("position"), amount("gap"), isDark()
+    ]);
+}
+
+function resend() {
+    if (android.state === "on") send().catch(function (e) { V.logger.error("iOS Look: full screen", e); });
+}
+
+function startNative() {
+    settle("starting");
+    return send().catch(function () { return null; }).then(function (status) {
+        if (!running) return;
+        var current = status && status.version === NATIVE_VERSION;
+        if (current && status.active) {
+            storage.waiting = false;
+            settle("on");
+            /* Switched off and on in one session: the files are gone, but this session still runs them. */
+            return nativeInstalled().then(function (there) { return there ? null : installNative(); });
+        }
+        if (current) return settle("failed", status.problem);
+
+        var again = storage.waiting === NATIVE_VERSION;
+        return (again ? nativeError() : Promise.resolve(null)).then(function (error) {
+            if (error) return settle("failed", error);
+            return installNative().then(function () {
+                storage.waiting = NATIVE_VERSION;
+                settle("restart");
+                if (!again && running) askRestart();
+            });
+        });
+    }).catch(function (e) {
+        V.logger.error("iOS Look: full screen", e);
+        settle("failed", e.message);
+    });
+}
+
+/* ---------- switches ---------- */
+
+var PARTS = [
+    { group: "iPhone look", key: "taps", on: true, title: "iPhone taps", sub: "Rows turn gray and buttons spring back, with no ripple", run: taps },
+    { group: "iPhone look", key: "headers", on: true, title: "iPhone headers", sub: "Centered titles and Discord's own back arrow", run: headers },
+    { group: "iPhone look", key: "blur", on: false, title: "Blur", sub: "Blurs behind bars and sheets. Can lag on older phones" },
+    { group: "Full screen mode", key: "keyboard", on: true, title: "Keyboard fix", sub: "The header and message box stay in place while you type" },
+    { group: "Full screen mode", key: "bar", on: true, title: "Home bar", sub: "Shows while your phone's own bar is hidden" },
+    { group: "Speed", key: "still", on: true, title: "Still pictures", sub: "Avatars, server icons, emoji and stickers don't move", run: still },
+    { group: "Speed", key: "gifs", on: true, title: "Paused GIFs", sub: "GIFs in chat don't play by themselves", run: gifs },
+    { group: "Speed", key: "extras", on: true, title: "Hide extras", sub: "Nameplates, profile effects, name effects, the quest bar and Super Reaction animations", run: extras }
+];
+
+/* In dp, which match an iPhone's points. 34 and 8 are the iPhone's own. */
+var AMOUNTS = [
+    { key: "space", of: "bar", title: "Space at the bottom", from: 0, to: 60, normal: 34 },
+    { key: "position", of: "bar", title: "Home bar height from the edge", from: 0, to: 40, normal: 8 },
+    { key: "gap", of: "keyboard", title: "Extra gap above the keyboard", from: -20, to: 40, normal: 0 }
+];
+
+function part(key) {
+    return PARTS.filter(function (p) { return p.key === key; })[0];
+}
+
+function amount(key) {
+    var a = AMOUNTS.filter(function (x) { return x.key === key; })[0];
+    return typeof storage[key] === "number" ? Math.max(a.from, Math.min(a.to, storage[key])) : a.normal;
+}
+
+function isNative(part) {
+    return part.key === "keyboard" || part.key === "bar";
+}
+
+function isOn(part) {
+    return storage[part.key] === undefined ? part.on : !!storage[part.key];
+}
+
+function undo(key) {
+    (active[key] || []).splice(0).reverse().forEach(function (u) { try { u(); } catch (e) {} });
+    delete active[key];
+    delete found[key];
+}
+
+function apply(part) {
+    if (isNative(part)) return resend();
+    undo(part.key);
+    if (!running) return;
+    /* Blur is always decided: real blur when on, a flat and much cheaper color when off. */
+    if (part.key === "blur") { active.blur = []; blurTo("blur", !isOn(part)); return; }
+    if (!isOn(part)) return;
+    active[part.key] = [];
+    try { part.run(part.key); } catch (e) { V.logger.error("iOS Look: " + part.key, e); }
+}
+
+/* ---------- settings page ---------- */
+
+function Slider(props) {
+    var a = props.amount;
+    var size = React.useRef(1);
+    var start = React.useRef(0);
+    var state = React.useState(amount(a.key));
+    var value = state[0];
+    var share = (value - a.from) / (a.to - a.from);
+
+    function pick(x) {
+        var next = Math.round(a.from + Math.max(0, Math.min(1, x / size.current)) * (a.to - a.from));
+        if (next === amount(a.key)) return;
+        storage[a.key] = next;
+        state[1](next);
+        resend();
+    }
+
+    function nudge(by) {
+        pick((amount(a.key) + by - a.from) / (a.to - a.from) * size.current);
+    }
+
+    var text = { color: props.color, fontSize: 15 };
+    return h(RN.View, { style: { paddingHorizontal: 16, paddingVertical: 10 } },
+        h(RN.View, { style: { flexDirection: "row", justifyContent: "space-between" } },
+            h(RN.Text, { style: text }, a.title),
+            h(RN.Text, { style: Object.assign({ opacity: 0.6 }, text) }, String(value))
+        ),
+        h(RN.View, {
+            accessible: true,
+            accessibilityRole: "adjustable",
+            accessibilityLabel: a.title,
+            accessibilityValue: { min: a.from, max: a.to, now: value },
+            accessibilityActions: [{ name: "increment" }, { name: "decrement" }],
+            onAccessibilityAction: function (e) { nudge(e.nativeEvent.actionName === "increment" ? 1 : -1); },
+            onLayout: function (e) { size.current = Math.max(1, e.nativeEvent.layout.width - 28); },
+            onStartShouldSetResponder: function () { return true; },
+            onMoveShouldSetResponder: function () { return true; },
+            onResponderTerminationRequest: function () { return false; },
+            onResponderGrant: function (e) {
+                start.current = e.nativeEvent.locationX - 14 - e.nativeEvent.pageX;
+                pick(e.nativeEvent.locationX - 14);
+            },
+            onResponderMove: function (e) { pick(e.nativeEvent.pageX + start.current); },
+            style: { height: 44, justifyContent: "center" }
+        },
+            /* Touches land on the row above, never on these, so locationX always counts from its left edge. */
+            h(RN.View, { pointerEvents: "none", style: { height: 4, borderRadius: 2, marginHorizontal: 14, backgroundColor: "#80809040" } },
+                h(RN.View, { style: { height: 4, borderRadius: 2, width: share * 100 + "%", backgroundColor: "#5865f2" } }),
+                h(RN.View, { style: {
+                    position: "absolute", left: share * 100 + "%", top: -12, marginLeft: -14, width: 28, height: 28,
+                    borderRadius: 14, backgroundColor: "#ffffff", elevation: 3
+                } })
+            )
+        )
+    );
+}
+
+var NATIVE_TEXT = {
+    starting: "Starting.",
+    restart: "Restart Discord once to turn these on.",
+    old: "These need a newer Revenge. Open Revenge Manager, update Discord there, then turn this plugin off and on.",
+    failed: "These could not start on this version of Discord."
+};
+
+function FullScreenExtras(props) {
+    var color = isDark() ? "#ffffff" : "#1c1c1e";
+    var small = { color: color, opacity: 0.7, fontSize: 13, lineHeight: 18, paddingHorizontal: 4 };
+    if (android.state !== "on") {
+        return h(RN.View, { style: { gap: 10 } },
+            h(RN.Text, { style: small }, NATIVE_TEXT[android.state] || ""),
+            android.why ? h(RN.Text, { style: small, selectable: true }, "Details: " + android.why) : null,
+            android.state === "restart" ? h(RN.Pressable, {
+                onPress: restart,
+                accessibilityRole: "button",
+                style: { backgroundColor: "#5865f2", borderRadius: 24, paddingVertical: 13, alignItems: "center" }
+            }, h(RN.Text, { style: { color: "#ffffff", fontSize: 16, fontWeight: "600" } }, "Restart Discord")) : null
+        );
+    }
+    var shown = AMOUNTS.filter(function (a) { return isOn(part(a.of)); });
+    if (!shown.length) return null;
+    return h(RN.View, { style: { borderRadius: 16, backgroundColor: "#80809024", paddingVertical: 6 } },
+        shown.map(function (a) { return h(Slider, { key: a.key + props.round, amount: a, color: color }); }),
+        h(RN.Pressable, {
+            onPress: function () {
+                AMOUNTS.forEach(function (a) { storage[a.key] = a.normal; });
+                resend();
+                props.reset();
+            },
+            accessibilityRole: "button",
+            style: { alignSelf: "center", paddingVertical: 12, paddingHorizontal: 20 }
+        }, h(RN.Text, { style: { color: color, opacity: 0.7, fontSize: 14 } }, "Reset to iPhone sizes"))
+    );
+}
+
+function Settings() {
+    var redraw = React.useReducer(function (n) { return n + 1; }, 0)[1];
+    var round = React.useReducer(function (n) { return n + 1; }, 0);
+    React.useEffect(function () {
+        watchers.push(redraw);
+        return function () { watchers.splice(watchers.indexOf(redraw), 1); };
+    }, []);
+    var ui = {};
+    try { var c = bunny.metro.common.components; ui = { Group: c.TableRowGroup, Row: c.TableSwitchRow }; } catch (e) {}
+
+    var groups = [];
+    PARTS.forEach(function (part) {
+        if (isNative(part) && !FULL_SCREEN) return;
+        var last = groups[groups.length - 1];
+        if (!last || last.title !== part.group) groups.push(last = { title: part.group, rows: [], native: isNative(part) });
+        var missing = active[part.key] && !found[part.key];
+        last.rows.push(h(ui.Row, {
+            key: part.key,
+            label: part.title,
+            subLabel: missing ? "Not used yet, or this Discord version doesn't have it" : part.sub,
+            value: isOn(part),
+            onValueChange: function (value) {
+                storage[part.key] = value;
+                apply(part);
+                redraw();
+            }
+        }));
+    });
+
+    return h(RN.ScrollView, { contentContainerStyle: { padding: 16, paddingBottom: 48, gap: 24 } },
+        groups.map(function (g) {
+            return h(RN.View, { key: g.title, style: { gap: 12 } },
+                h(ui.Group, { title: g.title }, g.rows),
+                g.native ? h(FullScreenExtras, { round: round[0], reset: round[1] }) : null
+            );
+        }),
+        h(RN.Text, { style: { color: "#8e8e93", fontSize: 13, lineHeight: 18, paddingHorizontal: 4 } },
+            "Screens that are already open change after you leave them and come back. Restart Discord to change everything at once.")
+    );
+}
+
+return {
+    onLoad: function () {
+        running = true;
+        if (RN.Platform.OS !== "android") return;
+        PARTS.forEach(function (part) { if (!isNative(part)) apply(part); });
+        if (!FULL_SCREEN) return;
+        if (!loaderSupported()) return settle("old");
+        queue(startNative);
+        var store = themeStore();
+        if (store && store.addChangeListener) {
+            store.addChangeListener(resend);
+            active.theme = [function () { store.removeChangeListener(resend); }];
+        }
+    },
+    onUnload: function () {
+        running = false;
+        PARTS.forEach(function (part) { if (!isNative(part)) undo(part.key); });
+        undo("theme");
+        if (!FULL_SCREEN || !loaderSupported()) return;
+        storage.waiting = false;
+        settle("off");
+        queue(function () { return send(true).catch(function () {}).then(removeNative); }).catch(function () {});
+    },
+    settings: Settings
+};
+})()

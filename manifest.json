@@ -1,6 +1,6 @@
 {
   "name": "iOS Look",
-  "description": "Makes Discord look and tap like the iPhone app, and cuts the heavy visuals that slow it down.",
+  "description": "Makes Discord look and tap like the iPhone app, cuts the heavy visuals that slow it down, and adds a home bar and a keyboard fix for full screen mode.",
   "authors": [
     {
       "name": "jevciscool"
@@ -10,5 +10,5 @@
   "vendetta": {
     "icon": "MobilePhoneIcon"
   },
-  "hash": "6f2263c5f7434ad2848cc4c30140e885ba938da777cdbf99a175f65c4c105d35"
+  "hash": "e22a3aaa18d54b3a59ff6361d25ae4283df396d7ca6108774dc58d31cc13d487"
 }
