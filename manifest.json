@@ -1,0 +1,14 @@
+{
+  "name": "Discord Boost",
+  "description": "Has Android fully compile Discord, and times it before and after so you can see the difference.",
+  "authors": [
+    {
+      "name": "jevciscool"
+    }
+  ],
+  "main": "index.js",
+  "vendetta": {
+    "icon": "SpeedometerIcon"
+  },
+  "hash": "a86ad44105b0ec3c646d1da376fcd22e08dea9f91edc18e4f12d670ad7a1ba8c"
+}
