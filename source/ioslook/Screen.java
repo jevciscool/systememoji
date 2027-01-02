@@ -65,6 +65,10 @@ final class Screen implements ViewTreeObserver.OnGlobalLayoutListener, ViewTreeO
         run();
     }
 
+    ViewGroup view() {
+        return root.get();
+    }
+
     boolean barHidden() {
         return hidden;
     }
@@ -135,12 +139,16 @@ final class Screen implements ViewTreeObserver.OnGlobalLayoutListener, ViewTreeO
         Insets s = in.getSystemWindowInsets();
         Insets t = in.getStableInsets();
         /* On its side an iPhone hides its status bar and needs no space for it. */
-        int above = FullScreen.top < 0 || wide(view) || covered(view) ? s.top : Rules.top(s.top, px(view, FullScreen.top));
-        if (next[0] == system && next[1] == stable && above == s.top) return in;
+        boolean keep = FullScreen.top >= 0 && !wide(view);
+        int always = keep && s.top == 0 ? px(view, FullScreen.top) : t.top;
+        /* Discord hides the status bar for a tapped photo. The second value must not move then, as on any other phone. */
+        int above = keep && !covered(view) ? Rules.top(s.top, px(view, FullScreen.top)) : s.top;
+        if (always == 0) always = t.top;
+        if (next[0] == system && next[1] == stable && above == s.top && always == t.top) return in;
 
         return new WindowInsets.Builder(in)
                 .setSystemWindowInsets(Insets.of(s.left, above, s.right, next[0]))
-                .setStableInsets(Insets.of(t.left, above == s.top ? t.top : above, t.right, next[1]))
+                .setStableInsets(Insets.of(t.left, always, t.right, next[1]))
                 .build();
     }
 

@@ -382,7 +382,7 @@ function extras(key) {
 
 /* Android 10 lays fullscreen windows out as if there were no keyboard, and React can't change that, so this part
    runs on Android's side through Revenge's loader. It was written for Android 10, the last version with this setting. */
-var NATIVE_VERSION = "1.3.0";
+var NATIVE_VERSION = "1.3.1";
 var NATIVE_ID = "ios-look.native";
 var NATIVE_JAR = "__NATIVE_JAR__";
 var NATIVE_DIR = "revenge/plugins/dist/" + NATIVE_ID;
@@ -563,6 +563,56 @@ function startNative() {
     });
 }
 
+/* ---------- open photos ---------- */
+
+/* On an iPhone a photo covers the whole screen. Here the chat's header and bottom could stay on top of it, so the Android
+   side hides the screens under a photo once it has opened, and brings them back when it is dragged or closed. */
+var PHOTO_NAME = "ios-look-photo";
+var PHOTO_OPENS = 450;
+
+function tellPhoto(args) {
+    if (android.state !== "on") return Promise.resolve(null);
+    return call("ioslook.photo", args).catch(function (e) { V.logger.error("iOS Look: photo", e); return null; });
+}
+
+function PhotoFrame(props) {
+    React.useEffect(function () {
+        var opened = setTimeout(function () { tellPhoto([true]); }, PHOTO_OPENS);
+        var looked = setTimeout(function () {
+            tellPhoto([]).then(function (report) { if (report && running) storage.photo = String(report); });
+        }, PHOTO_OPENS + 800);
+        return function () {
+            clearTimeout(opened);
+            clearTimeout(looked);
+            tellPhoto([false]);
+        };
+    }, []);
+    return h(RN.View, {
+        testID: PHOTO_NAME, collapsable: false, pointerEvents: "box-none",
+        style: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }
+    }, props.children);
+}
+
+function photos(key) {
+    atPath(key, "modules/media_viewer/native/components/MediaViewer.tsx", function (mod) {
+        var d = drawer(mod, "default");
+        if (d) hook(key, "after", d[0], d[1], function (_, viewer) { if (viewer) return h(PhotoFrame, null, viewer); });
+    });
+    /* The close button and the back button fade the photo out, which should show the chat again. */
+    var closers = new WeakMap();
+    atPath(key, "modules/media_viewer/native/useMediaViewerPanGesture.tsx", function (mod) {
+        hook(key, "after", mod, "useMediaViewerPanGestureConfig", function (_, config) {
+            var close = config && config.dismiss;
+            if (typeof close !== "function") return;
+            if (!closers.has(close)) closers.set(close, function () {
+                tellPhoto([false]);
+                return close.apply(this, arguments);
+            });
+            return Object.assign({}, config, { dismiss: closers.get(close) });
+        });
+    });
+}
+
 /* ---------- switches ---------- */
 
 var PARTS = [
@@ -724,6 +774,20 @@ function FullScreenExtras(props) {
     );
 }
 
+/* Kinds and sizes of what was on screen behind the last photo, for when a photo still looks wrong. */
+function PhotoReport() {
+    if (android.state !== "on" || !storage.photo) return null;
+    var color = isDark() ? "#ffffff" : "#1c1c1e";
+    return h(RN.Pressable, {
+        onPress: function () {
+            V.metro.common.clipboard.setString(storage.photo);
+            V.ui.toasts.showToast("Copied");
+        },
+        accessibilityRole: "button",
+        style: { alignSelf: "center", paddingVertical: 12, paddingHorizontal: 20 }
+    }, h(RN.Text, { style: { color: color, opacity: 0.7, fontSize: 14, textAlign: "center" } }, "Photos still look wrong? Copy a report"));
+}
+
 function Settings() {
     var redraw = React.useReducer(function (n) { return n + 1; }, 0)[1];
     var round = React.useReducer(function (n) { return n + 1; }, 0);
@@ -759,7 +823,8 @@ function Settings() {
         groups.map(function (g) {
             return h(RN.View, { key: g.title, style: { gap: 12 } },
                 h(ui.Group, { title: g.title }, g.rows),
-                g.extras ? h(FullScreenExtras, { round: round[0], reset: round[1] }) : null
+                g.extras ? h(FullScreenExtras, { round: round[0], reset: round[1] }) : null,
+                g.extras ? h(PhotoReport) : null
             );
         }),
         h(RN.Text, { style: { color: "#8e8e93", fontSize: 13, lineHeight: 18, paddingHorizontal: 4 } },
@@ -775,6 +840,8 @@ return {
         if (!FULL_SCREEN) return;
         if (!loaderSupported()) return settle("old");
         queue(startNative);
+        active.photos = [];
+        photos("photos");
         var store = themeStore();
         if (store && store.addChangeListener) {
             store.addChangeListener(resend);
@@ -785,6 +852,7 @@ return {
         running = false;
         PARTS.forEach(function (part) { if (!isNative(part)) undo(part.key); });
         undo("theme");
+        undo("photos");
         if (!FULL_SCREEN || !loaderSupported()) return;
         storage.waiting = false;
         settle("off");

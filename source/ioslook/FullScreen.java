@@ -28,7 +28,7 @@ import kotlin.jvm.functions.Function1;
  * box. This reports the keyboard, and the home bar's space, the way an ordinary phone reports them.
  */
 public final class FullScreen {
-    static final String VERSION = "1.3.0";
+    static final String VERSION = "1.3.1";
 
     static volatile boolean fix;
     static volatile boolean bar;
@@ -78,6 +78,7 @@ public final class FullScreen {
         }
         try {
             scope.getBridge().registerMethod("ioslook.set", new Set());
+            scope.getBridge().registerMethod("ioslook.photo", new ShowPhoto());
         } catch (Throwable t) {
             problem = String.valueOf(t);
         }
@@ -203,6 +204,7 @@ public final class FullScreen {
             }
             try {
                 if (TopTap.on) TopTap.touch(view, event);
+                if (Photo.isOpen()) Photo.touch(event);
                 if (ThinBar.on && event.getActionMasked() == MotionEvent.ACTION_MOVE) ThinBar.give(view);
             } catch (Throwable t) {
                 problem = String.valueOf(t);
@@ -253,10 +255,40 @@ public final class FullScreen {
                 if (leaving) screen.detach();
                 else screen.update();
             }
+            if (leaving) Photo.closed();
             if (leaving) synchronized (SCREENS) { SCREENS.clear(); }
             if (!Bounce.on) Bounce.clear();
             if (!TopTap.on) TopTap.stop();
             if (!ThinBar.on) ThinBar.clear();
+        }
+    }
+
+    /** ioslook.photo(open): a photo finished opening, or is about to close. Without an answer, what was on screen. */
+    private static final class ShowPhoto implements Function1<List<?>, Object>, Runnable {
+        private final boolean opened;
+
+        ShowPhoto() {
+            this(false);
+        }
+
+        private ShowPhoto(boolean opened) {
+            this.opened = opened;
+        }
+
+        @Override
+        public Object invoke(List<?> args) {
+            if (args != null && !args.isEmpty()) onMain(new ShowPhoto(Boolean.TRUE.equals(args.get(0))));
+            return Photo.report;
+        }
+
+        @Override
+        public void run() {
+            try {
+                if (opened && running()) Photo.opened(screens());
+                else Photo.closed();
+            } catch (Throwable t) {
+                problem = String.valueOf(t);
+            }
         }
     }
 

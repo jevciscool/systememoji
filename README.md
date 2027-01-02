@@ -38,4 +38,6 @@ Sliders set the space at the top (0 to 70, iPhone 14 is 47), the space at the bo
 
 Space for the status bar, Tap the top, Keyboard fix and Home bar are for full screen mode (`policy_control`) on Android 10. Bouncy scrolling and the scroll bar work on Android 10 with or without it. All of these need Revenge loader 1.7.0 or newer and one restart. Their Android code is in `source/ioslook`.
 
+An open photo covers the whole screen: the chat behind it is hidden until you drag the photo or close it. If a photo still looks wrong, open one, wait two seconds, then use “Copy a report” at the bottom of Full screen mode. The report lists the kinds and sizes of what is on screen, with no text or pictures.
+
 The switches only change this phone. Your Discord account settings stay as they are.
