@@ -20,8 +20,13 @@ Restart Discord afterwards. The first start takes longer while Revenge finds the
 | iPhone headers | On | Centered titles and Discord's own back arrow |
 | iPhone screen slide | On | A new screen pushes the old one aside |
 | Bouncy scrolling | On | Lists stretch and spring back at the end, with no glow |
+| iPhone scroll bar | On | Thin and round. Shows once you move a list |
+| iPhone loading wheel | On | Spokes in place of Android's circle |
+| iPhone vibrations | On | Stronger when you hold or pick something up, double when you drop it |
 | Top fade | Off | Messages fade out under the header. Not from Discord's iPhone app |
 | Blur | Off | Blurs behind bars and sheets. Can lag on older phones |
+| Space for the status bar | On | Keeps Discord's header below it in full screen mode |
+| Tap the top to scroll up | On | In full screen mode, a tap where the status bar is sends the list to its top |
 | Keyboard fix | On | The header and message box stay in place while you type in full screen mode |
 | Home bar | On | The iPhone's bar at the bottom, while the phone's own is hidden |
 | Hide the bar, keep the space | Off | Hides the home bar but keeps the empty space under it. Shows up while Home bar is on |
@@ -29,8 +34,8 @@ Restart Discord afterwards. The first start takes longer while Revenge finds the
 | Paused GIFs | On | GIFs in chat don't play by themselves |
 | Hide extras | On | Hides nameplates, profile effects, name effects, the quest bar and Super Reaction animations |
 
-Sliders set the space at the bottom (0 to 60, iPhone is 34), how high the home bar sits (0 to 40, iPhone is 8) and an extra gap above the keyboard.
+Sliders set the space at the top (0 to 70, iPhone 14 is 47), the space at the bottom (0 to 60, iPhone is 34), how high the home bar sits (0 to 40, iPhone is 8) and an extra gap above the keyboard.
 
-Keyboard fix and Home bar are for full screen mode (`policy_control`) on Android 10. Bouncy scrolling works on Android 10 with or without it. All three need Revenge loader 1.7.0 or newer and one restart. Their Android code is in `source/ioslook`.
+Space for the status bar, Tap the top, Keyboard fix and Home bar are for full screen mode (`policy_control`) on Android 10. Bouncy scrolling and the scroll bar work on Android 10 with or without it. All of these need Revenge loader 1.7.0 or newer and one restart. Their Android code is in `source/ioslook`.
 
 The switches only change this phone. Your Discord account settings stay as they are.

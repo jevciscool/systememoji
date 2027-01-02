@@ -84,8 +84,14 @@ final class Screen implements ViewTreeObserver.OnGlobalLayoutListener, ViewTreeO
         return (view.getWindowSystemUiVisibility() & View.SYSTEM_UI_FLAG_HIDE_NAVIGATION) != 0;
     }
 
+    /** Discord hid the status bar by itself. */
+    private static boolean covered(View view) {
+        return (view.getWindowSystemUiVisibility() & View.SYSTEM_UI_FLAG_FULLSCREEN) != 0
+                || (((WindowManager.LayoutParams) view.getLayoutParams()).flags & WindowManager.LayoutParams.FLAG_FULLSCREEN) != 0;
+    }
+
     /** False in split screen. */
-    private static boolean covers(View view) {
+    static boolean covers(View view) {
         if (view.getHeight() == 0) return true;
         Display display = view.getDisplay();
         if (display == null) return true;
@@ -94,7 +100,7 @@ final class Screen implements ViewTreeObserver.OnGlobalLayoutListener, ViewTreeO
         return view.getHeight() >= size.y;
     }
 
-    private static int px(View view, float dp) {
+    static int px(View view, float dp) {
         return Math.round(dp * view.getResources().getDisplayMetrics().density);
     }
 
@@ -115,7 +121,7 @@ final class Screen implements ViewTreeObserver.OnGlobalLayoutListener, ViewTreeO
             }
         }
 
-        if (!FullScreen.fix && !FullScreen.bar) return in;
+        if (!FullScreen.fix && !FullScreen.bar && FullScreen.top < 0) return in;
 
         /* An iPhone keeps 34 points free upright and 21 on its side. */
         int space = !FullScreen.bar ? -1 : px(view, wide(view) ? FullScreen.space * 21f / 34f : FullScreen.space);
@@ -123,14 +129,18 @@ final class Screen implements ViewTreeObserver.OnGlobalLayoutListener, ViewTreeO
                 & WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST;
         boolean resizes = softInput != WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
                 && softInput != WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
-        int[] next = Rules.bottom(system, stable, keyboard, hidden, FullScreen.fix && resizes, space, px(view, FullScreen.gap));
-        if (next[0] == system && next[1] == stable) return in;
+        int[] next = !FullScreen.fix && !FullScreen.bar ? new int[] { system, stable }
+                : Rules.bottom(system, stable, keyboard, hidden, FullScreen.fix && resizes, space, px(view, FullScreen.gap));
 
         Insets s = in.getSystemWindowInsets();
         Insets t = in.getStableInsets();
+        /* On its side an iPhone hides its status bar and needs no space for it. */
+        int above = FullScreen.top < 0 || wide(view) || covered(view) ? s.top : Rules.top(s.top, px(view, FullScreen.top));
+        if (next[0] == system && next[1] == stable && above == s.top) return in;
+
         return new WindowInsets.Builder(in)
-                .setSystemWindowInsets(Insets.of(s.left, s.top, s.right, next[0]))
-                .setStableInsets(Insets.of(t.left, t.top, t.right, next[1]))
+                .setSystemWindowInsets(Insets.of(s.left, above, s.right, next[0]))
+                .setStableInsets(Insets.of(t.left, above == s.top ? t.top : above, t.right, next[1]))
                 .build();
     }
 

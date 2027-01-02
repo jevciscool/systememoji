@@ -156,7 +156,7 @@ final class Bounce implements Runnable {
     }
 
     /** -1 when the list is drawn upside down, which is how React shows lists that start at the bottom. */
-    private static int facing(View view, boolean upright, boolean own) {
+    static int facing(View view, boolean upright, boolean own) {
         int facing = 1;
         if (own && (upright ? view.getScaleY() : view.getScaleX()) < 0) facing = -1;
         for (ViewParent p = view.getParent(); p instanceof View; p = p.getParent()) {

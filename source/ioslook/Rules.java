@@ -27,6 +27,16 @@ final class Rules {
     }
 
     /**
+     * New top inset. An iPhone keeps this space for its status bar even when nothing is in it.
+     *
+     * @param system what Android reports now, 0 while the phone's own status bar is hidden
+     * @param wanted the space to keep, or -1 to leave it alone
+     */
+    static int top(int system, int wanted) {
+        return system > 0 ? system : Math.max(system, wanted);
+    }
+
+    /**
      * New bottom insets, as {system, stable}, that look like an ordinary phone to Discord.
      *
      * @param system   what Android reports now. A fullscreen window's value leaves the keyboard out.

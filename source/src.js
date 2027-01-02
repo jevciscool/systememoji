@@ -37,13 +37,14 @@ function owns(mod, name) {
     return !!d && !d.get;
 }
 
-/* Finds the module that really defines what `index[name]` passes on. */
-function behind(key, index, name, cb) {
+/* Finds the module that really defines what `index[name]` passes on. It may call it something else, such as "default". */
+function behind(key, index, name, cb, as) {
     var wanted = index[name];
+    var own = as || name;
     if (!wanted) return;
     if (owns(index, name)) return cb(index);
     waitFor(key, bunny.metro.lazy.createLazyModule(bunny.metro.factories.createSimpleFilter(function (mod) {
-        try { return owns(mod, name) && mod[name] === wanted; } catch (e) { return false; }
+        try { return owns(mod, own) && mod[own] === wanted; } catch (e) { return false; }
     }, "ios-look:" + name)), cb);
 }
 
@@ -91,6 +92,29 @@ function drawNothing(key, holder, name) {
     if (d) answer(key, d[0], d[1], null);
 }
 
+/* Discord asks "is this an iPhone?" or "is this Android?" all over the place. This wraps a function so that one of the
+   two gets another answer, but only for the moment it runs. Everything else in Discord still sees Android. */
+function pretend(key, question, answer) {
+    var platforms = [];
+    var wrapped = new WeakMap();
+    function other() { return answer; }
+    ["utils", "lib"].forEach(function (folder) {
+        atPath(key, "../discord_common/js/shared/" + folder + "/PlatformUtils.tsx", function (platform) {
+            if (owns(platform, question)) platforms.push(platform);
+        });
+    });
+    return function (fn) {
+        if (typeof fn !== "function") return fn;
+        if (!wrapped.has(fn)) wrapped.set(fn, function () {
+            var real = platforms.map(function (p) { return p[question]; });
+            platforms.forEach(function (p) { p[question] = other; });
+            try { return fn.apply(this, arguments); }
+            finally { platforms.forEach(function (p, i) { p[question] = real[i]; }); }
+        });
+        return wrapped.get(fn);
+    };
+}
+
 /* ---------- iPhone look ---------- */
 
 function pressedColor() {
@@ -122,27 +146,9 @@ function taps(key) {
         };
     });
 
-    /* Discord's own shrink-and-spring effect. Its press handlers ask "is this an iPhone?" and stop if not,
-       so the answer is yes, but only for the moment they run. Everything else in Discord still sees Android. */
-    var platforms = [];
-    var wrapped = new WeakMap();
-    function yes() { return true; }
-    function asPhone(fn) {
-        if (typeof fn !== "function") return fn;
-        if (!wrapped.has(fn)) wrapped.set(fn, function () {
-            var real = platforms.map(function (p) { return p.isIOS; });
-            platforms.forEach(function (p) { p.isIOS = yes; });
-            try { return fn.apply(this, arguments); }
-            finally { platforms.forEach(function (p, i) { p.isIOS = real[i]; }); }
-        });
-        return wrapped.get(fn);
-    }
+    /* Discord's own shrink-and-spring effect. Its press handlers stop unless this is an iPhone. */
     atPath(key, "modules/main_tabs_v2/native/shared_components/util/useIOSPressEffects.tsx", function (effects) {
-        ["utils", "lib"].forEach(function (folder) {
-            atPath(key, "../discord_common/js/shared/" + folder + "/PlatformUtils.tsx", function (platform) {
-                if (owns(platform, "isIOS")) platforms.push(platform);
-            });
-        });
+        var asPhone = pretend(key, "isIOS", true);
         hook(key, "after", effects, "useIOSPressEffects", function (_, result) {
             if (result && result.onPressIn) return Object.assign({}, result, {
                 onPressIn: asPhone(result.onPressIn), onPressOut: asPhone(result.onPressOut)
@@ -194,6 +200,77 @@ function slide(key) {
         Object.assign(shared, presets.SlideFromRightIOS);
         active[key].push(function () { Object.assign(shared, own); });
         found[key] = (found[key] || 0) + 1;
+    });
+}
+
+/* The iPhone's loading wheel: 8 round spokes that fade out behind the brightest one, which jumps on 8 times a second. */
+var SPOKES = [0, 1, 2, 3, 4, 5, 6, 7];
+
+function eighths(t) { return Math.floor(t * 8) / 8; }
+
+function Spinner(props) {
+    var turn = React.useRef(null);
+    if (!turn.current) turn.current = new RN.Animated.Value(0);
+    var going = props.animating !== false;
+    var box = props.size === "large" ? 36 : typeof props.size === "number" ? props.size : 20;
+    /* React Native's iPhone side leaves the wheel at 20 when a screen asks for a size in numbers. */
+    var size = props.size === "large" ? 36 : Math.min(20, box);
+
+    React.useEffect(function () {
+        if (!going) return;
+        turn.current.setValue(0);
+        var loop = RN.Animated.loop(RN.Animated.timing(turn.current, {
+            toValue: 1, duration: 1000, easing: eighths, useNativeDriver: true, isInteraction: false
+        }), { iterations: -1 });
+        loop.start();
+        return function () { loop.stop(); };
+    }, [going]);
+
+    var width = size * 0.116;
+    var length = size / 3;
+    var rest = Object.assign({}, props);
+    ["animating", "color", "hidesWhenStopped", "size", "style", "outer"].forEach(function (name) { delete rest[name]; });
+    return h(RN.View, Object.assign({ accessibilityRole: "progressbar" }, rest, {
+        ref: props.outer,
+        style: [{ alignItems: "center", justifyContent: "center" }, props.style]
+    }),
+        h(RN.View, { style: { width: box, height: box, alignItems: "center", justifyContent: "center" } },
+            going || props.hidesWhenStopped === false ? h(RN.Animated.View, {
+                style: { width: size, height: size, transform: [{ rotate: turn.current.interpolate({ inputRange: [0, 1], outputRange: ["0deg", "360deg"] }) }] }
+            }, SPOKES.map(function (i) {
+                return h(RN.View, { key: i, style: {
+                    position: "absolute", left: (size - width) / 2, top: (size - length) / 2, width: width, height: length,
+                    borderRadius: width / 2, backgroundColor: props.color || "#999999", opacity: 0.27 + 0.58 * i / 7,
+                    transform: [{ rotate: i * 45 + "deg" }, { translateY: (length - size) / 2 }]
+                } });
+            })) : null
+        )
+    );
+}
+
+function spinner(key) {
+    function swap(holder, name) {
+        var d = drawer(holder, name);
+        if (d) hook(key, "instead", d[0], d[1], function (args) {
+            var props = args[0] || {};
+            return h(Spinner, Object.assign({}, props, { ref: undefined, outer: args[1] || props.ref }));
+        });
+    }
+    /* Newer React Native versions make it a plain function, which can only be replaced where it is defined. */
+    if (typeof RN.ActivityIndicator === "function") behind(key, RN, "ActivityIndicator", function (mod) { swap(mod, "default"); }, "default");
+    else swap({ it: RN.ActivityIndicator }, "it");
+}
+
+/* On Android every vibration is the same light tick. On iPhone Discord uses a stronger one for holding and picking up, and
+   a double one for dropping. Taps stay as they are: their iPhone vibration doesn't exist on Android. */
+function haptics(key) {
+    atPath(key, "modules/haptics/HapticUtils.native.tsx", function (utils) {
+        var types = utils.HapticFeedbackTypes;
+        if (!types) return;
+        var asPhone = pretend(key, "isAndroid", false);
+        hook(key, "instead", utils, "triggerHapticFeedback", function (args, original) {
+            return (args[0] === types.IMPACT_LIGHT ? original : asPhone(original)).apply(this, args);
+        });
     });
 }
 
@@ -305,7 +382,7 @@ function extras(key) {
 
 /* Android 10 lays fullscreen windows out as if there were no keyboard, and React can't change that, so this part
    runs on Android's side through Revenge's loader. It was written for Android 10, the last version with this setting. */
-var NATIVE_VERSION = "1.2.0";
+var NATIVE_VERSION = "1.3.0";
 var NATIVE_ID = "ios-look.native";
 var NATIVE_JAR = "__NATIVE_JAR__";
 var NATIVE_DIR = "revenge/plugins/dist/" + NATIVE_ID;
@@ -404,7 +481,7 @@ function installNative() {
         format: 1,
         id: NATIVE_ID,
         name: "iOS Look",
-        description: "Bouncy scrolling, and the keyboard fix and home bar for full screen mode.",
+        description: "Bouncy scrolling and a thin scroll bar, and the status bar space, keyboard fix and home bar for full screen mode.",
         author: "jevciscool",
         version: NATIVE_VERSION,
         dependencies: { "revenge.api": {}, "discord": {} },
@@ -427,7 +504,7 @@ function askRestart() {
     try {
         V.ui.alerts.showConfirmationAlert({
             title: "iOS Look is almost ready",
-            content: "Restart Discord once to turn on bouncy scrolling, the keyboard fix and the home bar.",
+            content: "Restart Discord once to turn on scrolling and full screen features.",
             confirmText: "Restart now",
             cancelText: "Later",
             onConfirm: restart
@@ -449,7 +526,8 @@ function send(off) {
     return call("ioslook.set", [
         !off && isOn(part("keyboard")), !off && isOn(part("bar")),
         /* Hidden means parked below the screen's edge. The space is reserved either way. */
-        amount("space"), isOn(part("barHidden")) ? -100 : amount("position"), amount("gap"), isDark(), !off && isOn(part("bounce"))
+        amount("space"), isOn(part("barHidden")) ? -100 : amount("position"), amount("gap"), isDark(), !off && isOn(part("bounce")),
+        !off && isOn(part("top")) ? amount("above") : -1, !off && isOn(part("tapTop")), !off && isOn(part("thin"))
     ]);
 }
 
@@ -492,8 +570,13 @@ var PARTS = [
     { group: "iPhone look", key: "headers", on: true, title: "iPhone headers", sub: "Centered titles and Discord's own back arrow", run: headers },
     { group: "iPhone look", key: "slide", on: true, title: "iPhone screen slide", sub: "A new screen pushes the old one aside", run: slide },
     { group: "iPhone look", key: "bounce", android: true, on: true, title: "Bouncy scrolling", sub: "Lists stretch and spring back at the end, with no glow" },
+    { group: "iPhone look", key: "thin", android: true, on: true, title: "iPhone scroll bar", sub: "Thin and round. Shows once you move a list" },
+    { group: "iPhone look", key: "spinner", on: true, title: "iPhone loading wheel", sub: "Spokes in place of Android's circle", run: spinner },
+    { group: "iPhone look", key: "haptics", on: true, title: "iPhone vibrations", sub: "Stronger when you hold or pick something up, double when you drop it", run: haptics },
     { group: "iPhone look", key: "fade", on: false, title: "Top fade", sub: "Messages fade out under the header. Not from Discord's iPhone app", run: fade },
     { group: "iPhone look", key: "blur", on: false, title: "Blur", sub: "Blurs behind bars and sheets. Can lag on older phones" },
+    { group: "Full screen mode", key: "top", android: true, on: true, title: "Space for the status bar", sub: "Keeps Discord's header below it, as on an iPhone" },
+    { group: "Full screen mode", key: "tapTop", android: true, on: true, title: "Tap the top to scroll up", sub: "Tap where the status bar is and the list goes to its top" },
     { group: "Full screen mode", key: "keyboard", android: true, on: true, title: "Keyboard fix", sub: "The header and message box stay in place while you type" },
     { group: "Full screen mode", key: "bar", android: true, on: true, title: "Home bar", sub: "Shows while your phone's own bar is hidden" },
     { group: "Full screen mode", key: "barHidden", android: true, of: "bar", on: false, title: "Hide the bar, keep the space", sub: "Only the empty space at the bottom stays" },
@@ -502,8 +585,9 @@ var PARTS = [
     { group: "Speed", key: "extras", on: true, title: "Hide extras", sub: "Nameplates, profile effects, name effects, the quest bar and Super Reaction animations", run: extras }
 ];
 
-/* In dp, which match an iPhone's points. 34 and 8 are the iPhone's own. */
+/* In dp, which match an iPhone's points. 47, 34 and 8 are the iPhone's own. */
 var AMOUNTS = [
+    { key: "above", of: "top", title: "Space at the top", from: 0, to: 70, normal: 47 },
     { key: "space", of: "bar", title: "Space at the bottom", from: 0, to: 60, normal: 34 },
     { key: "position", of: "bar", title: "Home bar height from the edge", from: 0, to: 40, normal: 8 },
     { key: "gap", of: "keyboard", title: "Extra gap above the keyboard", from: -20, to: 40, normal: 0 }
@@ -660,7 +744,7 @@ function Settings() {
         last.rows.push(h(ui.Row, {
             key: part.key,
             label: part.title,
-            subLabel: part.key === "bounce" && android.state !== "on" ? "Needs the restart or update described under Full screen mode"
+            subLabel: isNative(part) && !last.extras && android.state !== "on" ? "Needs the restart or update described under Full screen mode"
                 : missing ? "Not used yet, or this Discord version doesn't have it" : part.sub,
             value: isOn(part),
             onValueChange: function (value) {

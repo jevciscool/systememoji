@@ -28,13 +28,14 @@ import kotlin.jvm.functions.Function1;
  * box. This reports the keyboard, and the home bar's space, the way an ordinary phone reports them.
  */
 public final class FullScreen {
-    static final String VERSION = "1.2.0";
+    static final String VERSION = "1.3.0";
 
     static volatile boolean fix;
     static volatile boolean bar;
     static volatile float space = 34;
     static volatile float position = 8;
     static volatile float gap;
+    static volatile float top = -1;
     static volatile boolean dark = true;
 
     private static final Map<View, Screen> SCREENS = new WeakHashMap<>();
@@ -85,7 +86,7 @@ public final class FullScreen {
     static synchronized void stop() {
         for (XC_MethodHook.Unhook hook : HOOKS) hook.unhook();
         HOOKS.clear();
-        Bounce.on = false;
+        Bounce.on = TopTap.on = ThinBar.on = false;
         onMain(new Each(true));
     }
 
@@ -178,8 +179,12 @@ public final class FullScreen {
         }
     }
 
+    private static boolean onMain() {
+        return Looper.myLooper() == Looper.getMainLooper();
+    }
+
     private static boolean bouncing() {
-        return Bounce.on && Looper.myLooper() == Looper.getMainLooper();
+        return Bounce.on && onMain();
     }
 
     /** Around every view that handles a touch itself. */
@@ -188,9 +193,17 @@ public final class FullScreen {
 
         @Override
         protected void beforeHookedMethod(MethodHookParam param) {
-            if (!bouncing()) return;
+            if (!onMain()) return;
+            View view = (View) param.thisObject;
+            MotionEvent event = (MotionEvent) param.args[0];
+            if (Bounce.on) try {
+                Bounce.before(view, event);
+            } catch (Throwable t) {
+                problem = String.valueOf(t);
+            }
             try {
-                Bounce.before((View) param.thisObject, (MotionEvent) param.args[0]);
+                if (TopTap.on) TopTap.touch(view, event);
+                if (ThinBar.on && event.getActionMasked() == MotionEvent.ACTION_MOVE) ThinBar.give(view);
             } catch (Throwable t) {
                 problem = String.valueOf(t);
             }
@@ -242,16 +255,18 @@ public final class FullScreen {
             }
             if (leaving) synchronized (SCREENS) { SCREENS.clear(); }
             if (!Bounce.on) Bounce.clear();
+            if (!TopTap.on) TopTap.stop();
+            if (!ThinBar.on) ThinBar.clear();
         }
     }
 
-    /** ioslook.set(fix, bar, space, position, gap, dark, bounce): applies the settings and reports how it is going. */
+    /** ioslook.set(fix, bar, space, position, gap, dark, bounce, top, tap, thin): applies the settings and reports how it is going. */
     private static final class Set implements Function1<List<?>, Object> {
         Set() {}
 
         @Override
         public Object invoke(List<?> args) {
-            if (args != null && args.size() >= 7) {
+            if (args != null && args.size() >= 10) {
                 fix = Boolean.TRUE.equals(args.get(0));
                 bar = Boolean.TRUE.equals(args.get(1));
                 space = ((Number) args.get(2)).floatValue();
@@ -259,6 +274,9 @@ public final class FullScreen {
                 gap = ((Number) args.get(4)).floatValue();
                 dark = Boolean.TRUE.equals(args.get(5));
                 Bounce.on = Boolean.TRUE.equals(args.get(6));
+                top = ((Number) args.get(7)).floatValue();
+                TopTap.on = Boolean.TRUE.equals(args.get(8));
+                ThinBar.on = Boolean.TRUE.equals(args.get(9));
                 onMain(new Each(false));
             }
             boolean hidden = false;
